@@ -30,6 +30,7 @@ from homeassistant.components.echonet_lite import (
     time,
 )
 from homeassistant.components.echonet_lite.catalog import (
+    CATALOG,
     CLASS_EPCS,
     build_catalog,
     infer_platform,
@@ -104,6 +105,27 @@ def test_catalog_excludes_definitions_without_generic_entity() -> None:
         (0xC2, Platform.NUMBER),
         (0xC3, Platform.SENSOR),
     ]
+
+
+@pytest.mark.parametrize(
+    ("class_code", "lock_platform"),
+    [
+        (0x0260, Platform.SWITCH),
+        (0x0261, Platform.SWITCH),
+        (0x0263, Platform.SWITCH),
+        (0x0264, Platform.SWITCH),
+        (0x0265, Platform.SWITCH),
+        (0x0266, None),
+    ],
+)
+def test_cover_catalog_excludes_owned_controls(
+    class_code: int, lock_platform: Platform | None
+) -> None:
+    """Cover controls do not duplicate generic entities; locks remain switches."""
+    entities = {entry.entity_def.epc: entry.platform for entry in CATALOG[class_code]}
+    assert not {0xE0, 0xE1, 0xE2, 0xE9, 0xEA} & entities.keys()
+    assert entities.get(0xE5) is lock_platform
+    assert {0xE0, 0xE1, 0xE9, 0xEA} <= CLASS_EPCS[class_code]
 
 
 @pytest.mark.parametrize(

@@ -109,8 +109,9 @@
     'capabilities': dict({
       <CoverEntityCapabilityAttribute.CLOSED_TILT_POSITIONS: 'closed_tilt_positions'>: list([
         0,
+        100,
       ]),
-      <CoverEntityCapabilityAttribute.OPEN_TILT_POSITION: 'open_tilt_position'>: 100,
+      <CoverEntityCapabilityAttribute.OPEN_TILT_POSITION: 'open_tilt_position'>: 50,
     }),
     'config_entry_id': <ANY>,
     'config_subentry_id': None,
@@ -147,13 +148,14 @@
     'attributes': ReadOnlyDict({
       <CoverEntityCapabilityAttribute.CLOSED_TILT_POSITIONS: 'closed_tilt_positions'>: list([
         0,
+        100,
       ]),
       <CoverEntityStateAttribute.CURRENT_POSITION: 'current_position'>: 100,
       <CoverEntityStateAttribute.CURRENT_TILT_POSITION: 'current_tilt_position'>: 50,
       <EntityStateAttribute.DEVICE_CLASS: 'device_class'>: 'blind',
       <EntityStateAttribute.FRIENDLY_NAME: 'friendly_name'>: 'Electrically operated blind/shade',
       <CoverEntityStateAttribute.IS_CLOSED: 'is_closed'>: False,
-      <CoverEntityCapabilityAttribute.OPEN_TILT_POSITION: 'open_tilt_position'>: 100,
+      <CoverEntityCapabilityAttribute.OPEN_TILT_POSITION: 'open_tilt_position'>: 50,
       <EntityStateAttribute.SUPPORTED_FEATURES: 'supported_features'>: <CoverEntityFeature: 191>,
     }),
     'context': <ANY>,

@@ -115,6 +115,23 @@ are platform-specific, so supporting both alternatives would require two sets
 of translation resources for each affected entity. Devices keep the catalog's
 platform; actual SET support is checked when writing.
 
+## Covers
+
+The electric blind, shutter, gate, window and entrance-door classes use the
+cover platform. Position control requires writable opening/closing (`0xE0`),
+target position (`0xE1`) and selective opening (`0xE9`). A request for position
+zero closes fully; other requests set `0xE1` before starting movement with
+`0xE9`. A failed write is reported without attempting to undo a preceding
+successful write.
+
+The explicit status (`0xEA`) takes precedence for fully open and fully closed.
+Otherwise `0xE1` supplies the displayed position when available; while moving
+it may be a target rather than a measured position. ECHONET `0xE1` value zero
+means the position nearest fully closed, not fully closed. If the device is
+known not to be fully closed it is displayed as 1%; otherwise it is unknown.
+Blind tilt positions map 0–180 degrees to 0–100%, with both ends closed and
+90 degrees open.
+
 ## Temporal properties
 
 Only scalar temporal values are exposed. Writable clocks,

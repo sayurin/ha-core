@@ -20,6 +20,7 @@ from homeassistant.components.echonet_lite.const import (
     EPC_COVER_OPEN_CLOSE,
     EPC_COVER_OPEN_CLOSED_STATUS,
     EPC_COVER_POSITION,
+    EPC_COVER_SELECTIVE_OPENING,
     EPC_LOCK_SETTING_1,
 )
 from homeassistant.const import Platform
@@ -182,7 +183,12 @@ async def _setup_cover(hass: HomeAssistant, entry: MockConfigEntry) -> None:
         EPC_COVER_ANGLE,
         EPC_COVER_OPEN_CLOSED_STATUS,
     )
-    set_epcs = (EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION, EPC_COVER_ANGLE)
+    set_epcs = (
+        EPC_COVER_OPEN_CLOSE,
+        EPC_COVER_POSITION,
+        EPC_COVER_ANGLE,
+        EPC_COVER_SELECTIVE_OPENING,
+    )
     eoj_int = (DeviceClass.ELECTRIC_BLIND_SHADE << 8) | 0x01
     await _setup(
         hass,

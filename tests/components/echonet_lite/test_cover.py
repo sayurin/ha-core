@@ -25,6 +25,7 @@ from homeassistant.components.echonet_lite.const import (
 )
 from homeassistant.const import ATTR_ENTITY_ID, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .conftest import (
@@ -41,6 +42,7 @@ _STATUS_CLOSED = b"\x42"
 _STATUS_OPENING = b"\x43"
 _STATUS_CLOSING = b"\x44"
 _STATUS_STOPPED = b"\x45"
+_EPC_SELECTIVE_OPENING = 0xE9
 
 
 @pytest.fixture(name="platforms")
@@ -117,7 +119,12 @@ async def test_blind_state_open(
             EPC_COVER_ANGLE,
             EPC_COVER_OPEN_CLOSED_STATUS,
         },
-        set_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION, EPC_COVER_ANGLE},
+        set_epcs={
+            EPC_COVER_OPEN_CLOSE,
+            EPC_COVER_POSITION,
+            EPC_COVER_ANGLE,
+            _EPC_SELECTIVE_OPENING,
+        },
         properties=[
             TestProperty(epc=EPC_COVER_OPEN_CLOSED_STATUS, edt=_STATUS_OPEN),
             TestProperty(epc=EPC_COVER_POSITION, edt=b"\x64"),  # 100%
@@ -195,7 +202,7 @@ async def test_cover_hides_open_close_stop_without_open_close_writability(
     assert not features & CoverEntityFeature.OPEN
     assert not features & CoverEntityFeature.CLOSE
     assert not features & CoverEntityFeature.STOP
-    assert features & CoverEntityFeature.SET_POSITION
+    assert not features & CoverEntityFeature.SET_POSITION
 
 
 @pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
@@ -230,7 +237,7 @@ async def test_cover_closed_from_position(
     init_integration,
     entity_registry: er.EntityRegistry,
 ) -> None:
-    """Without status EPC, position=0 is interpreted as closed."""
+    """Without status EPC, E1=0 does not establish a fully closed position."""
     entry = init_integration
 
     entity_id = await _setup_cover(
@@ -245,7 +252,82 @@ async def test_cover_closed_from_position(
 
     state = hass.states.get(entity_id)
     assert state is not None
+    assert state.state == "unknown"
+    assert "current_position" not in state.attributes
+
+
+@pytest.mark.parametrize(
+    ("status", "position", "expected_position", "expected_state"),
+    [
+        (_STATUS_CLOSED, b"\x32", 0, CoverState.CLOSED),
+        (_STATUS_OPEN, b"\x00", 100, CoverState.OPEN),
+        (_STATUS_STOPPED, b"\x00", 1, CoverState.OPEN),
+        (_STATUS_OPENING, b"\x00", 1, CoverState.OPENING),
+        (_STATUS_CLOSING, b"\x32", 50, CoverState.CLOSING),
+    ],
+)
+@pytest.mark.parametrize("class_code", [0x0260, 0x0261])
+@pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
+async def test_position_respects_cover_status(
+    hass: HomeAssistant,
+    init_integration,
+    entity_registry: er.EntityRegistry,
+    status: bytes,
+    position: bytes,
+    expected_position: int,
+    expected_state: CoverState,
+    class_code: int,
+) -> None:
+    """Endpoint status takes precedence and an open zero is not fully closed."""
+    entity_id = await _setup_cover(
+        hass,
+        init_integration,
+        entity_registry,
+        class_code=class_code,
+        advertised_epcs={EPC_COVER_POSITION, EPC_COVER_OPEN_CLOSED_STATUS},
+        set_epcs=set(),
+        properties=[
+            TestProperty(epc=EPC_COVER_OPEN_CLOSED_STATUS, edt=status),
+            TestProperty(epc=EPC_COVER_POSITION, edt=position),
+        ],
+    )
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == expected_state
+    assert state.attributes["current_position"] == expected_position
+
+
+@pytest.mark.parametrize(
+    ("class_code", "device_class"),
+    [
+        (0x0261, CoverDeviceClass.SHUTTER),
+        (0x0264, CoverDeviceClass.GATE),
+        (0x0265, CoverDeviceClass.WINDOW),
+        (0x0266, CoverDeviceClass.DOOR),
+    ],
+)
+@pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
+async def test_additional_cover_classes(
+    hass: HomeAssistant,
+    init_integration,
+    entity_registry: er.EntityRegistry,
+    class_code: int,
+    device_class: CoverDeviceClass,
+) -> None:
+    """Cover classes without a mandatory tilt definition can be initialized."""
+    entity_id = await _setup_cover(
+        hass,
+        init_integration,
+        entity_registry,
+        class_code=class_code,
+        advertised_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_OPEN_CLOSED_STATUS},
+        set_epcs={EPC_COVER_OPEN_CLOSE},
+        properties=[TestProperty(epc=EPC_COVER_OPEN_CLOSED_STATUS, edt=_STATUS_CLOSED)],
+    )
+    state = hass.states.get(entity_id)
+    assert state is not None
     assert state.state == CoverState.CLOSED
+    assert state.attributes["device_class"] == device_class
 
 
 @pytest.mark.usefixtures("mock_definitions_registry")
@@ -290,14 +372,23 @@ async def test_open_close_stop_services(
         assert props[0].edt == expected
 
 
+@pytest.mark.parametrize(
+    ("position", "expected"),
+    [
+        (0, [(EPC_COVER_OPEN_CLOSE, b"\x42")]),
+        (75, [(EPC_COVER_POSITION, b"\x4b"), (_EPC_SELECTIVE_OPENING, b"\x41")]),
+    ],
+)
 @pytest.mark.usefixtures("mock_definitions_registry")
 async def test_set_position(
     hass: HomeAssistant,
     init_integration,
     mock_echonet_lite_client,
     entity_registry: er.EntityRegistry,
+    position: int,
+    expected: list[tuple[int, bytes]],
 ) -> None:
-    """set_cover_position writes EPC 0xE1 = percentage."""
+    """Position zero closes; other positions set the target before moving."""
     entry = init_integration
 
     entity_id = await _setup_cover(
@@ -306,7 +397,7 @@ async def test_set_position(
         entity_registry,
         class_code=DeviceClass.ELECTRIC_BLIND_SHADE,
         advertised_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION},
-        set_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION},
+        set_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION, _EPC_SELECTIVE_OPENING},
         properties=[TestProperty(epc=EPC_COVER_POSITION, edt=b"\x32")],  # 50%
     )
 
@@ -314,15 +405,86 @@ async def test_set_position(
     await hass.services.async_call(
         COVER_DOMAIN,
         SERVICE_SET_COVER_POSITION,
-        {ATTR_ENTITY_ID: entity_id, ATTR_POSITION: 75},
+        {ATTR_ENTITY_ID: entity_id, ATTR_POSITION: position},
         blocking=True,
     )
 
-    assert mock_echonet_lite_client.send.call_count == 1
-    props = mock_echonet_lite_client.send.call_args_list[0].args[1].properties
-    assert len(props) == 1
-    assert props[0].epc == EPC_COVER_POSITION
-    assert props[0].edt == b"\x4b"  # 75
+    calls = mock_echonet_lite_client.send.call_args_list
+    assert [
+        (call.args[1].properties[0].epc, call.args[1].properties[0].edt)
+        for call in calls
+    ] == expected
+
+
+@pytest.mark.parametrize(
+    "set_epcs",
+    [
+        {EPC_COVER_POSITION, _EPC_SELECTIVE_OPENING},
+        {EPC_COVER_OPEN_CLOSE, _EPC_SELECTIVE_OPENING},
+        {EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION},
+    ],
+)
+@pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
+async def test_set_position_requires_all_commands(
+    hass: HomeAssistant,
+    init_integration,
+    entity_registry: er.EntityRegistry,
+    set_epcs: set[int],
+) -> None:
+    """Position control requires full close, target setting and movement."""
+    entity_id = await _setup_cover(
+        hass,
+        init_integration,
+        entity_registry,
+        class_code=DeviceClass.ELECTRIC_BLIND_SHADE,
+        advertised_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION},
+        set_epcs=set_epcs,
+        properties=[TestProperty(epc=EPC_COVER_POSITION, edt=b"\x32")],
+    )
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert not state.attributes["supported_features"] & CoverEntityFeature.SET_POSITION
+
+
+@pytest.mark.parametrize(
+    ("send_results", "expected_epcs"),
+    [
+        ([False], [EPC_COVER_POSITION]),
+        ([True, False], [EPC_COVER_POSITION, _EPC_SELECTIVE_OPENING]),
+    ],
+)
+@pytest.mark.usefixtures("mock_definitions_registry")
+async def test_set_position_reports_write_failures(
+    hass: HomeAssistant,
+    init_integration,
+    mock_echonet_lite_client,
+    entity_registry: er.EntityRegistry,
+    send_results: list[bool],
+    expected_epcs: list[int],
+) -> None:
+    """Do not start after a target failure; report either write failure."""
+    entity_id = await _setup_cover(
+        hass,
+        init_integration,
+        entity_registry,
+        class_code=DeviceClass.ELECTRIC_BLIND_SHADE,
+        advertised_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION},
+        set_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION, _EPC_SELECTIVE_OPENING},
+        properties=[TestProperty(epc=EPC_COVER_POSITION, edt=b"\x32")],
+    )
+    mock_echonet_lite_client.send.reset_mock()
+    mock_echonet_lite_client.send.side_effect = send_results
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            COVER_DOMAIN,
+            SERVICE_SET_COVER_POSITION,
+            {ATTR_ENTITY_ID: entity_id, ATTR_POSITION: 75},
+            blocking=True,
+        )
+    assert [
+        call.args[1].properties[0].epc
+        for call in mock_echonet_lite_client.send.call_args_list
+    ] == expected_epcs
 
 
 @pytest.mark.usefixtures("mock_definitions_registry")
@@ -367,7 +529,7 @@ async def test_open_close_tilt(
     mock_echonet_lite_client,
     entity_registry: er.EntityRegistry,
 ) -> None:
-    """open_cover_tilt sends 180 deg and close_cover_tilt sends 0 deg."""
+    """Opening tilt sends 90 degrees, and closing tilt sends 0 degrees."""
     entry = init_integration
 
     entity_id = await _setup_cover(
@@ -380,8 +542,13 @@ async def test_open_close_tilt(
         properties=[TestProperty(epc=EPC_COVER_ANGLE, edt=b"\x5a")],
     )
 
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.attributes["open_tilt_position"] == 50
+    assert state.attributes["closed_tilt_positions"] == [0, 100]
+
     for service, expected_deg in (
-        ("open_cover_tilt", 180),
+        ("open_cover_tilt", 90),
         ("close_cover_tilt", 0),
     ):
         mock_echonet_lite_client.send.reset_mock()
@@ -397,6 +564,38 @@ async def test_open_close_tilt(
         assert props[0].edt == bytes([expected_deg])
 
 
+@pytest.mark.parametrize(("angle", "expected"), [(0, 90), (180, 90), (90, 0)])
+@pytest.mark.usefixtures("mock_definitions_registry")
+async def test_toggle_tilt_at_both_closed_ends(
+    hass: HomeAssistant,
+    init_integration,
+    mock_echonet_lite_client,
+    entity_registry: er.EntityRegistry,
+    angle: int,
+    expected: int,
+) -> None:
+    """Both tilt endpoints open to horizontal when toggled."""
+    entity_id = await _setup_cover(
+        hass,
+        init_integration,
+        entity_registry,
+        class_code=DeviceClass.ELECTRIC_BLIND_SHADE,
+        advertised_epcs={EPC_COVER_ANGLE},
+        set_epcs={EPC_COVER_ANGLE},
+        properties=[TestProperty(epc=EPC_COVER_ANGLE, edt=bytes([angle]))],
+    )
+    mock_echonet_lite_client.send.reset_mock()
+    await hass.services.async_call(
+        COVER_DOMAIN,
+        "toggle_cover_tilt",
+        {ATTR_ENTITY_ID: entity_id},
+        blocking=True,
+    )
+    props = mock_echonet_lite_client.send.call_args.args[1].properties
+    assert props[0].epc == EPC_COVER_ANGLE
+    assert props[0].edt == bytes([expected])
+
+
 @pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
 async def test_unknown_class_code_not_added(
     hass: HomeAssistant,
@@ -407,9 +606,7 @@ async def test_unknown_class_code_not_added(
     entry = init_integration
     coordinator = entry.runtime_data.coordinator
 
-    # 0x0261 is in the "window covering" class group but is not BLIND (0x0260)
-    # nor SHUTTER (0x0263), so it is absent from the cover descriptions dict.
-    unknown_class_code = 0x0261
+    unknown_class_code = 0x0262
     node_id = bytes.fromhex("010107").hex()
     eoj = EOJ((unknown_class_code << 8) | 0x01)
 
