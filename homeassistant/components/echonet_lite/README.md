@@ -120,9 +120,10 @@ platform; actual SET support is checked when writing.
 The electric blind, shutter, gate, window and entrance-door classes use the
 cover platform. Position control requires writable opening/closing (`0xE0`),
 target position (`0xE1`) and selective opening (`0xE9`). A request for position
-zero closes fully; other requests set `0xE1` before starting movement with
-`0xE9`. A failed write is reported without attempting to undo a preceding
-successful write.
+zero closes fully; other requests send `0xE1` and `0xE9` in one SetC request.
+The order of processing within the request is not guaranteed by ECHONET Lite,
+so a device may act on the previous target. A partial failure is reported
+without attempting to undo a successful write.
 
 The explicit status (`0xEA`) takes precedence for fully open and fully closed.
 Otherwise `0xE1` supplies the displayed position when available; while moving

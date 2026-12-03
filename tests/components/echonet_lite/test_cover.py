@@ -1,6 +1,6 @@
 """Tests for the ECHONET Lite cover platform."""
 
-from pyhems import EOJ, DeviceClass
+from pyhems import EOJ, ESV, DeviceClass, SetRequestResult
 import pytest
 
 from homeassistant.components.cover import (
@@ -388,7 +388,7 @@ async def test_set_position(
     position: int,
     expected: list[tuple[int, bytes]],
 ) -> None:
-    """Position zero closes; other positions set the target before moving."""
+    """Position zero closes; other positions use one multi-property request."""
     entry = init_integration
 
     entity_id = await _setup_cover(
@@ -409,11 +409,9 @@ async def test_set_position(
         blocking=True,
     )
 
-    calls = mock_echonet_lite_client.send.call_args_list
-    assert [
-        (call.args[1].properties[0].epc, call.args[1].properties[0].edt)
-        for call in calls
-    ] == expected
+    mock_echonet_lite_client.send.assert_called_once()
+    props = mock_echonet_lite_client.send.call_args.args[1].properties
+    assert [(prop.epc, prop.edt) for prop in props] == expected
 
 
 @pytest.mark.parametrize(
@@ -446,23 +444,14 @@ async def test_set_position_requires_all_commands(
     assert not state.attributes["supported_features"] & CoverEntityFeature.SET_POSITION
 
 
-@pytest.mark.parametrize(
-    ("send_results", "expected_epcs"),
-    [
-        ([False], [EPC_COVER_POSITION]),
-        ([True, False], [EPC_COVER_POSITION, _EPC_SELECTIVE_OPENING]),
-    ],
-)
 @pytest.mark.usefixtures("mock_definitions_registry")
 async def test_set_position_reports_write_failures(
     hass: HomeAssistant,
     init_integration,
     mock_echonet_lite_client,
     entity_registry: er.EntityRegistry,
-    send_results: list[bool],
-    expected_epcs: list[int],
 ) -> None:
-    """Do not start after a target failure; report either write failure."""
+    """Report a failed multi-property write without retrying."""
     entity_id = await _setup_cover(
         hass,
         init_integration,
@@ -473,7 +462,7 @@ async def test_set_position_reports_write_failures(
         properties=[TestProperty(epc=EPC_COVER_POSITION, edt=b"\x32")],
     )
     mock_echonet_lite_client.send.reset_mock()
-    mock_echonet_lite_client.send.side_effect = send_results
+    mock_echonet_lite_client.send.return_value = False
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(
             COVER_DOMAIN,
@@ -481,10 +470,55 @@ async def test_set_position_reports_write_failures(
             {ATTR_ENTITY_ID: entity_id, ATTR_POSITION: 75},
             blocking=True,
         )
+    mock_echonet_lite_client.send.assert_called_once()
     assert [
-        call.args[1].properties[0].epc
-        for call in mock_echonet_lite_client.send.call_args_list
-    ] == expected_epcs
+        prop.epc for prop in mock_echonet_lite_client.send.call_args.args[1].properties
+    ] == [EPC_COVER_POSITION, _EPC_SELECTIVE_OPENING]
+
+
+@pytest.mark.parametrize("rejected_epc", [EPC_COVER_POSITION, _EPC_SELECTIVE_OPENING])
+@pytest.mark.usefixtures("mock_definitions_registry")
+async def test_set_position_reports_partial_rejection(
+    hass: HomeAssistant,
+    init_integration,
+    mock_echonet_lite_client,
+    entity_registry: er.EntityRegistry,
+    rejected_epc: int,
+) -> None:
+    """A partial rejection of the combined request is reported."""
+    entity_id = await _setup_cover(
+        hass,
+        init_integration,
+        entity_registry,
+        class_code=DeviceClass.ELECTRIC_BLIND_SHADE,
+        advertised_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION},
+        set_epcs={EPC_COVER_OPEN_CLOSE, EPC_COVER_POSITION, _EPC_SELECTIVE_OPENING},
+        properties=[TestProperty(epc=EPC_COVER_POSITION, edt=b"\x32")],
+    )
+    mock_echonet_lite_client.set_properties.reset_mock()
+    mock_echonet_lite_client.set_properties.side_effect = None
+    mock_echonet_lite_client.set_properties.return_value = SetRequestResult(
+        sent=True,
+        response_esv=ESV.SETC_SNA,
+        accepted_epcs=frozenset(
+            {EPC_COVER_POSITION, _EPC_SELECTIVE_OPENING} - {rejected_epc}
+        ),
+        rejected_epcs=frozenset({rejected_epc}),
+        unanswered_epcs=frozenset(),
+    )
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            COVER_DOMAIN,
+            SERVICE_SET_COVER_POSITION,
+            {ATTR_ENTITY_ID: entity_id, ATTR_POSITION: 75},
+            blocking=True,
+        )
+    mock_echonet_lite_client.set_properties.assert_awaited_once()
+    props = mock_echonet_lite_client.set_properties.await_args.kwargs["properties"]
+    assert [(prop.epc, prop.edt) for prop in props] == [
+        (EPC_COVER_POSITION, b"\x4b"),
+        (_EPC_SELECTIVE_OPENING, b"\x41"),
+    ]
 
 
 @pytest.mark.usefixtures("mock_definitions_registry")
