@@ -94,6 +94,14 @@
         }
       }
     },
+    "lock": {
+      "class_026f_epc_e1": {
+        "name": "Sub lock"
+      },
+      "main_lock": {
+        "name": "Main lock"
+      }
+    },
     "select": {
       "installation_location_code": {
         "name": "Installation location"

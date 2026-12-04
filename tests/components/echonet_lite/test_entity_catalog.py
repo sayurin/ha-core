@@ -23,6 +23,7 @@ from homeassistant.components.echonet_lite import (
     button,
     date,
     datetime,
+    lock,
     number,
     select,
     sensor,
@@ -58,6 +59,12 @@ def test_generic_entity_identifiers(snapshot: SnapshotAssertion) -> None:
             time,
         )
         for class_code, descriptions in platform._DESCRIPTIONS.items()
+        for description in descriptions
+    ) + sorted(
+        f"0x{class_code:04X} lock "
+        f"{description.key} {description.translation_key} "
+        f"{description.manufacturer_code}"
+        for class_code, descriptions in lock._PROPERTY_DESCRIPTIONS.items()
         for description in descriptions
     )
     assert identifiers == snapshot
@@ -110,18 +117,18 @@ def test_catalog_excludes_definitions_without_generic_entity() -> None:
 @pytest.mark.parametrize(
     ("class_code", "lock_platform"),
     [
-        (0x0260, Platform.SWITCH),
-        (0x0261, Platform.SWITCH),
-        (0x0263, Platform.SWITCH),
-        (0x0264, Platform.SWITCH),
-        (0x0265, Platform.SWITCH),
+        (0x0260, Platform.LOCK),
+        (0x0261, Platform.LOCK),
+        (0x0263, Platform.LOCK),
+        (0x0264, Platform.LOCK),
+        (0x0265, Platform.LOCK),
         (0x0266, None),
     ],
 )
 def test_cover_catalog_excludes_owned_controls(
     class_code: int, lock_platform: Platform | None
 ) -> None:
-    """Cover controls do not duplicate generic entities; locks remain switches."""
+    """Cover controls and locks are routed to their respective platforms."""
     entities = {entry.entity_def.epc: entry.platform for entry in CATALOG[class_code]}
     assert not {0xE0, 0xE1, 0xE2, 0xE9, 0xEA} & entities.keys()
     assert entities.get(0xE5) is lock_platform

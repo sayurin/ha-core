@@ -12,6 +12,7 @@ from homeassistant.components.echonet_lite.const import (
 from homeassistant.components.lock import SERVICE_LOCK, SERVICE_UNLOCK, LockState
 from homeassistant.const import ATTR_ENTITY_ID, STATE_UNKNOWN, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .conftest import (
@@ -30,9 +31,9 @@ _ALARM_BREAK_OPEN = b"\x41"
 
 
 @pytest.fixture(name="platforms")
-def platforms_fixture() -> list[Platform]:
+def platforms_fixture(request: pytest.FixtureRequest) -> list[Platform]:
     """Enable the lock platform for these tests."""
-    return [Platform.LOCK]
+    return getattr(request, "param", [Platform.LOCK])
 
 
 def _eoj_hex(class_code: int, instance: int = 1) -> str:
@@ -49,12 +50,14 @@ async def _setup_lock(
     properties: list[TestProperty],
     node_hex: str = "010104",
     instance: int = 1,
+    class_code: int = DeviceClass.ELECTRIC_LOCK,
+    key: str = "lock",
 ) -> str:
-    """Set up an electric lock device and return its entity_id."""
+    """Set up a device and return its lock entity_id."""
     coordinator = entry.runtime_data.coordinator
 
     node_id = bytes.fromhex(node_hex).hex()
-    seoj_hex = _eoj_hex(DeviceClass.ELECTRIC_LOCK, instance)
+    seoj_hex = _eoj_hex(class_code, instance)
     eoj = EOJ(int.from_bytes(bytes.fromhex(seoj_hex), "big"))
 
     entry.runtime_data.client.get.return_value = [
@@ -76,7 +79,7 @@ async def _setup_lock(
     await coordinator.device_manager.setup_device(node_id, eoj)
     await hass.async_block_till_done()
 
-    unique_id = f"{node_id}-{seoj_hex}-lock"
+    unique_id = f"{node_id}-{seoj_hex}-{key}"
     entity_id = entity_registry.async_get_entity_id("lock", DOMAIN, unique_id)
     assert entity_id is not None, f"lock entity {unique_id} not found"
     return entity_id
@@ -130,13 +133,26 @@ async def test_unlocked_state(
     assert state.state == LockState.UNLOCKED
 
 
+@pytest.mark.parametrize(
+    ("main", "sub", "main_state", "sub_state"),
+    [
+        (_LOCKED, _UNLOCKED, LockState.LOCKED, LockState.UNLOCKED),
+        (_UNLOCKED, _LOCKED, LockState.UNLOCKED, LockState.LOCKED),
+        (b"\x00", _LOCKED, STATE_UNKNOWN, LockState.LOCKED),
+        (_LOCKED, b"\x00", LockState.LOCKED, STATE_UNKNOWN),
+    ],
+)
 @pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
 async def test_sub_lock_partial(
     hass: HomeAssistant,
     init_integration,
     entity_registry: er.EntityRegistry,
+    main: bytes,
+    sub: bytes,
+    main_state: str,
+    sub_state: str,
 ) -> None:
-    """Reports unlocked when main is locked but sub-lock is unlocked."""
+    """Main and sub-lock report their own states."""
     entry = init_integration
 
     entity_id = await _setup_lock(
@@ -146,14 +162,19 @@ async def test_sub_lock_partial(
         advertised_epcs={EPC_LOCK_SETTING_1, EPC_LOCK_SETTING_2},
         set_epcs={EPC_LOCK_SETTING_1, EPC_LOCK_SETTING_2},
         properties=[
-            TestProperty(epc=EPC_LOCK_SETTING_1, edt=_LOCKED),
-            TestProperty(epc=EPC_LOCK_SETTING_2, edt=_UNLOCKED),
+            TestProperty(epc=EPC_LOCK_SETTING_1, edt=main),
+            TestProperty(epc=EPC_LOCK_SETTING_2, edt=sub),
         ],
     )
 
     state = hass.states.get(entity_id)
     assert state is not None
-    assert state.state == LockState.UNLOCKED
+    assert state.state == main_state
+    sub_id = entity_registry.async_get_entity_id("lock", DOMAIN, "010104-026f01-e1")
+    assert sub_id is not None
+    sub_entity_state = hass.states.get(sub_id)
+    assert sub_entity_state is not None
+    assert sub_entity_state.state == sub_state
 
 
 @pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
@@ -180,6 +201,106 @@ async def test_sub_lock_both_locked(
     state = hass.states.get(entity_id)
     assert state is not None
     assert state.state == LockState.LOCKED
+
+
+@pytest.mark.parametrize(
+    ("class_code", "epc"),
+    [
+        (0x0260, 0xE5),
+        (0x0261, 0xE5),
+        (0x0263, 0xE5),
+        (0x0264, 0xE5),
+        (0x0265, 0xE5),
+        (0x026F, 0xE1),
+    ],
+)
+@pytest.mark.parametrize(
+    ("initial", "expected_state", "service", "expected_write"),
+    [
+        (_LOCKED, LockState.LOCKED, SERVICE_UNLOCK, _UNLOCKED),
+        (_UNLOCKED, LockState.UNLOCKED, SERVICE_LOCK, _LOCKED),
+    ],
+)
+@pytest.mark.usefixtures("mock_definitions_registry")
+async def test_single_epc_lock(
+    hass: HomeAssistant,
+    init_integration,
+    mock_echonet_lite_client,
+    entity_registry: er.EntityRegistry,
+    class_code: int,
+    epc: int,
+    initial: bytes,
+    expected_state: LockState,
+    service: str,
+    expected_write: bytes,
+) -> None:
+    """Each generic lock reads and writes only its own EPC."""
+    entity_id = await _setup_lock(
+        hass,
+        init_integration,
+        entity_registry,
+        class_code=class_code,
+        key=f"{epc:02x}",
+        advertised_epcs={epc},
+        set_epcs={epc},
+        properties=[TestProperty(epc=epc, edt=initial)],
+    )
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == expected_state
+    mock_echonet_lite_client.send.reset_mock()
+    await hass.services.async_call(
+        "lock", service, {ATTR_ENTITY_ID: entity_id}, blocking=True
+    )
+    mock_echonet_lite_client.send.assert_called_once()
+    props = mock_echonet_lite_client.send.call_args.args[1].properties
+    assert [(prop.epc, prop.edt) for prop in props] == [(epc, expected_write)]
+
+
+@pytest.mark.parametrize("set_supported", [False, True])
+@pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
+async def test_sub_lock_requires_get(
+    hass: HomeAssistant,
+    init_integration,
+    entity_registry: er.EntityRegistry,
+    set_supported: bool,
+) -> None:
+    """A missing or write-only sub-lock is not exposed as a lock."""
+    await _setup_lock(
+        hass,
+        init_integration,
+        entity_registry,
+        advertised_epcs={EPC_LOCK_SETTING_1},
+        set_epcs={EPC_LOCK_SETTING_1}
+        | ({EPC_LOCK_SETTING_2} if set_supported else set()),
+        properties=[TestProperty(epc=EPC_LOCK_SETTING_1, edt=_LOCKED)],
+    )
+    assert (
+        entity_registry.async_get_entity_id("lock", DOMAIN, "010104-026f01-e1") is None
+    )
+
+
+@pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
+async def test_read_only_sub_lock_rejects_writes(
+    hass: HomeAssistant,
+    init_integration,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """A GET-only lock shows state but rejects writes."""
+    entity_id = await _setup_lock(
+        hass,
+        init_integration,
+        entity_registry,
+        class_code=DeviceClass.ELECTRIC_LOCK,
+        key="e1",
+        advertised_epcs={EPC_LOCK_SETTING_1, EPC_LOCK_SETTING_2},
+        set_epcs={EPC_LOCK_SETTING_1},
+        properties=[TestProperty(epc=EPC_LOCK_SETTING_2, edt=_LOCKED)],
+    )
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "lock", SERVICE_UNLOCK, {ATTR_ENTITY_ID: entity_id}, blocking=True
+        )
 
 
 @pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
@@ -407,12 +528,7 @@ async def test_disabling_lock_excludes_dedicated_epcs_from_polling(
     init_integration,
     entity_registry: er.EntityRegistry,
 ) -> None:
-    """Disabling the lock entity excludes all its EPCs from polling (Step 6).
-
-    Dedicated-platform entities (lock/climate/fan/cover/light/water_heater)
-    subscribe to their whole DEDICATED_PLATFORM_EPCS set as a single unit,
-    since a single entity instance represents the entire device class.
-    """
+    """Disabling the main lock preserves polling for the enabled sub-lock."""
     entry = init_integration
 
     entity_id = await _setup_lock(
@@ -443,5 +559,53 @@ async def test_disabling_lock_excludes_dedicated_epcs_from_polling(
     assert hass.states.get(entity_id) is None
     effective = device_manager.effective_poll_epcs(device_key)
     assert EPC_LOCK_SETTING_1 not in effective
-    assert EPC_LOCK_SETTING_2 not in effective
+    assert EPC_LOCK_SETTING_2 in effective
     assert EPC_LOCK_ALARM_STATUS not in effective
+
+    sub_id = entity_registry.async_get_entity_id("lock", DOMAIN, "010104-026f01-e1")
+    assert sub_id is not None
+    entity_registry.async_update_entity(
+        sub_id, disabled_by=er.RegistryEntryDisabler.USER
+    )
+    await hass.async_block_till_done()
+    assert EPC_LOCK_SETTING_2 not in device_manager.effective_poll_epcs(device_key)
+
+
+@pytest.mark.parametrize("platforms", [[Platform.LOCK, Platform.COVER]], indirect=True)
+@pytest.mark.parametrize(
+    ("disabled", "retained_epc", "stopped_epc"),
+    [("cover", 0xE5, 0xE0), ("lock", 0xE0, 0xE5)],
+)
+@pytest.mark.usefixtures("mock_definitions_registry", "mock_echonet_lite_client")
+async def test_cover_and_lock_poll_independently(
+    hass: HomeAssistant,
+    init_integration,
+    entity_registry: er.EntityRegistry,
+    disabled: str,
+    retained_epc: int,
+    stopped_epc: int,
+) -> None:
+    """Disabling a cover does not stop its lock polling, or vice versa."""
+    lock_id = await _setup_lock(
+        hass,
+        init_integration,
+        entity_registry,
+        class_code=0x0260,
+        key="e5",
+        advertised_epcs={0xE0, 0xE5},
+        set_epcs={0xE0, 0xE5},
+        properties=[TestProperty(epc=0xE5, edt=_LOCKED)],
+    )
+    cover_id = entity_registry.async_get_entity_id(
+        "cover", DOMAIN, "010104-026001-cover"
+    )
+    assert cover_id is not None
+    manager = init_integration.runtime_data.coordinator.device_manager
+    entity_ids = {"cover": cover_id, "lock": lock_id}
+    entity_registry.async_update_entity(
+        entity_ids[disabled], disabled_by=er.RegistryEntryDisabler.USER
+    )
+    await hass.async_block_till_done()
+    effective = manager.effective_poll_epcs("010104-026001")
+    assert retained_epc in effective
+    assert stopped_epc not in effective

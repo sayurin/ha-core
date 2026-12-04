@@ -935,6 +935,7 @@ class TestDefinitionsStringsConsistency:
             "button",
             "date",
             "datetime",
+            "lock",
             "number",
             "select",
             "sensor",

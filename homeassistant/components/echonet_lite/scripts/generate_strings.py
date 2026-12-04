@@ -31,6 +31,8 @@ from pyhems import (
     EntityDefinition,
 )
 
+from homeassistant.const import Platform
+
 from ..catalog import build_catalog, can_process_enum_values, infer_platform
 from ..const import INSTALLATION_LOCATION_UNSET, camel_to_snake
 
@@ -426,11 +428,13 @@ def _process_entity(
     common_states: dict[str, str],
     reverse_lookup: dict[str, str],
     reporting_reverse_lookup: dict[str, str],
+    *,
+    platform: Platform | None = None,
 ) -> None:
     """Process a single entity definition.
 
-    Uses infer_platform() to determine the single target platform based on
-    MRA get/set access rules and data shape.
+    Uses the catalog platform when provided; otherwise infers it from the
+    definition's access rules and data shape.
 
     State matching uses two strategies depending on the platform:
     - select: match by key OR name_en (keys carry semantic meaning)
@@ -445,12 +449,14 @@ def _process_entity(
         reverse_lookup: Reverse lookup from lowercase text to state key.
         reporting_reverse_lookup: Extended reverse lookup with imperative-to-
             state mappings for reporting platforms (sensor, binary_sensor).
+        platform: Platform selected by the catalog, if available.
     """
     # Skip entities with non-processable enum values
     if not can_process_enum_values(entity):
         return
 
-    platform = infer_platform(entity)
+    if platform is None:
+        platform = infer_platform(entity)
 
     match platform:
         case "binary_sensor":
@@ -467,9 +473,8 @@ def _process_entity(
                 entity,
                 _binary_state(entity, reverse_lookup),
             )
-        case "button":
-            # Write-only action: just the entity name, no state
-            _add_entity_string(entity_strings, "button", entity, None)
+        case "button" | "lock":
+            _add_entity_string(entity_strings, platform, entity, None)
         case "select":
             # Writable multi-value enum: match by key or name_en
             state = {
@@ -538,6 +543,7 @@ def generate_strings(registry: DefinitionsRegistry) -> dict[str, Any]:
                 common_states,
                 reverse_lookup,
                 reporting_reverse_lookup,
+                platform=entry.platform,
             )
 
     # Load static file early to merge entity section before deduplication

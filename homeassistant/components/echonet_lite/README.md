@@ -102,8 +102,8 @@ entities of the affected device through
 `EchonetLiteCoordinator.async_add_device_listener`.
 
 `catalog.py` decides once which pyhems definitions become generic-platform
-entities (binary sensor, button, date, datetime, number, select, sensor, switch,
-time). The same
+entities (binary sensor, button, date, datetime, lock, number, select, sensor,
+switch, time). The same
 catalog drives the entity descriptions of those platforms, the EPCs monitored
 per device class and manufacturer, and the strings generator, so an EPC is
 fetched and translated only when an entity uses it.
@@ -132,6 +132,21 @@ means the position nearest fully closed, not fully closed. If the device is
 known not to be fully closed it is displayed as 1%; otherwise it is unknown.
 Blind tilt positions map 0–180 degrees to 0–100%, with both ends closed and
 90 degrees open.
+
+## Locks
+
+The electric lock class (`0x026F`) exposes the primary lock (`0xE0`) and,
+when readable, the sub-lock (`0xE1`) as separate entities. The existing
+primary entity retains its unique ID, but now reports the primary lock alone
+instead of combining both locks. Automations checking whether both locks are
+locked must check both entities. The primary entity continues to report the
+device alarm (`0xE5`) as jammed.
+
+The blind, shutter, gate and window classes expose a separate lock when their
+electric lock setting (`0xE5`) is readable. Single-property locks require GET
+support; SET-only properties are not exposed. GET-only locks display their state
+but reject writes. An accepted SET is cached and does not by itself confirm
+physical lock movement.
 
 ## Temporal properties
 
