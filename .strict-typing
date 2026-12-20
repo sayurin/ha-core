@@ -201,6 +201,7 @@ homeassistant.components.dunehd.*
 homeassistant.components.duotecno.*
 homeassistant.components.e3dc.*
 homeassistant.components.easyenergy.*
+homeassistant.components.echonet_lite.*
 homeassistant.components.ecosmart.*
 homeassistant.components.ecovacs.*
 homeassistant.components.ecowitt.*
