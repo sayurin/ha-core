@@ -23,21 +23,11 @@ from .runtime import EchonetLiteConfigEntry
 _EPC = "epc"
 _EDT = "edt"
 _TIMEOUT = 5.0
-_EPC_PATTERN = re.compile(r"(?:0[xX])?([89a-fA-F][0-9a-fA-F])\Z")
 _EDT_PATTERN = re.compile(r"[0-9a-fA-F]{2}(?:[ \t\r\n\f\v]+[0-9a-fA-F]{2})*\Z")
 _COMMON_FIELDS = {
     probatio.Required(ATTR_DEVICE_ID): cv.string,
-    probatio.Required(_EPC): cv.string,
+    probatio.Required(_EPC): probatio.All(int, probatio.Range(min=128, max=255)),
 }
-
-
-def _parse_epc(value: str) -> int:
-    match = _EPC_PATTERN.fullmatch(value)
-    if match is None:
-        raise ServiceValidationError(
-            translation_domain=DOMAIN, translation_key="invalid_raw_epc"
-        )
-    return int(match.group(1), 16)
 
 
 def _parse_edt(value: str) -> bytes:
@@ -67,7 +57,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="raw_device_unavailable"
             )
-        return entry, matching[0], _parse_epc(call.data[_EPC])
+        return entry, matching[0], call.data[_EPC]
 
     async def get_property(call: ServiceCall) -> ServiceResponse:
         entry, node, epc = resolve(call)

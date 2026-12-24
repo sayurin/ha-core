@@ -7,9 +7,13 @@ get_property:
           integration: echonet_lite
     epc:
       required: true
-      example: "0xF4"
+      example: 244
       selector:
-        text:
+        number:
+          min: 128
+          max: 255
+          step: 1
+          mode: box
 set_property:
   fields:
     device_id:
@@ -19,9 +23,13 @@ set_property:
           integration: echonet_lite
     epc:
       required: true
-      example: "0xF4"
+      example: 244
       selector:
-        text:
+        number:
+          min: 128
+          max: 255
+          step: 1
+          mode: box
     edt:
       required: true
       example: "00 02 01"

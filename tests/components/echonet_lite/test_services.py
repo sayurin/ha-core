@@ -2,6 +2,7 @@
 
 from unittest.mock import AsyncMock
 
+import probatio
 from pyhems import (
     CONTROLLER_INSTANCE,
     ESV,
@@ -57,7 +58,7 @@ async def test_get_property_reads_live(
     result = await hass.services.async_call(
         DOMAIN,
         "get_property",
-        {"device_id": action_device.id, "epc": "0xF4"},
+        {"device_id": action_device.id, "epc": 244},
         blocking=True,
         return_response=True,
     )
@@ -69,6 +70,29 @@ async def test_get_property_reads_live(
         request_timeout=5.0,
         priority=RequestPriority.SETUP,
     )
+
+
+@pytest.mark.parametrize("epc", [128, 255])
+async def test_get_property_epc_boundaries(
+    hass: HomeAssistant,
+    action_device: dr.DeviceEntry,
+    temporal_node: NodeState,
+    mock_echonet_lite_client: AsyncMock,
+    epc: int,
+) -> None:
+    """Accept both boundaries of the EPC range."""
+    temporal_node.get_epcs = frozenset({epc})
+    mock_echonet_lite_client.request_get.return_value = GetResponse(
+        esv=ESV.GET_RES, properties=(Property(epc=epc, edt=b"\x00"),), latency=0.1
+    )
+    result = await hass.services.async_call(
+        DOMAIN,
+        "get_property",
+        {"device_id": action_device.id, "epc": epc},
+        blocking=True,
+        return_response=True,
+    )
+    assert result == {"edt": "00"}
 
 
 @pytest.mark.parametrize(
@@ -91,7 +115,7 @@ async def test_get_property_failure(
         await hass.services.async_call(
             DOMAIN,
             "get_property",
-            {"device_id": action_device.id, "epc": "0xF4"},
+            {"device_id": action_device.id, "epc": 244},
             blocking=True,
             return_response=True,
         )
@@ -107,7 +131,7 @@ async def test_set_requires_allowlist(
         await hass.services.async_call(
             DOMAIN,
             "set_property",
-            {"device_id": action_device.id, "epc": "0xF4", "edt": "00 02"},
+            {"device_id": action_device.id, "epc": 244, "edt": "00 02"},
             blocking=True,
         )
     mock_echonet_lite_client.set_properties.assert_not_awaited()
@@ -130,7 +154,7 @@ async def test_set_rejects_non_writable_epc(
         await hass.services.async_call(
             DOMAIN,
             "set_property",
-            {"device_id": action_device.id, "epc": "F4", "edt": "00"},
+            {"device_id": action_device.id, "epc": 244, "edt": "00"},
             blocking=True,
         )
     mock_echonet_lite_client.set_properties.assert_not_awaited()
@@ -146,7 +170,7 @@ async def test_get_rejects_non_readable_epc(
         await hass.services.async_call(
             DOMAIN,
             "get_property",
-            {"device_id": action_device.id, "epc": "F5"},
+            {"device_id": action_device.id, "epc": 245},
             blocking=True,
             return_response=True,
         )
@@ -174,7 +198,7 @@ async def test_actions_require_admin(
         await hass.services.async_call(
             DOMAIN,
             action,
-            {"device_id": action_device.id, "epc": "F4", **extra_data},
+            {"device_id": action_device.id, "epc": 244, **extra_data},
             blocking=True,
             return_response=return_response,
             context=Context(user_id=hass_read_only_user.id),
@@ -198,7 +222,7 @@ async def test_set_property_preserves_bytes(
     await hass.services.async_call(
         DOMAIN,
         "set_property",
-        {"device_id": action_device.id, "epc": "0xf4", "edt": "00 02 ff"},
+        {"device_id": action_device.id, "epc": 244, "edt": "00 02 ff"},
         blocking=True,
     )
     mock_echonet_lite_client.set_properties.assert_awaited_once_with(
@@ -238,7 +262,7 @@ async def test_set_property_failure(
         await hass.services.async_call(
             DOMAIN,
             "set_property",
-            {"device_id": action_device.id, "epc": "F4", "edt": "00 02"},
+            {"device_id": action_device.id, "epc": 244, "edt": "00 02"},
             blocking=True,
         )
     assert mock_echonet_lite_client.set_properties.await_count == 1
@@ -261,7 +285,7 @@ async def test_options_grant_and_revoke(
     await hass.services.async_call(
         DOMAIN,
         "set_property",
-        {"device_id": action_device.id, "epc": "F4", "edt": "00"},
+        {"device_id": action_device.id, "epc": 244, "edt": "00"},
         blocking=True,
     )
     assert mock_echonet_lite_client.set_properties.await_count == 1
@@ -275,7 +299,7 @@ async def test_options_grant_and_revoke(
         await hass.services.async_call(
             DOMAIN,
             "set_property",
-            {"device_id": action_device.id, "epc": "F4", "edt": "00"},
+            {"device_id": action_device.id, "epc": 244, "edt": "00"},
             blocking=True,
         )
     assert mock_echonet_lite_client.set_properties.await_count == 1
@@ -284,13 +308,15 @@ async def test_options_grant_and_revoke(
 @pytest.mark.parametrize(
     ("epc", "edt"),
     [
-        ("0x7F", "00"),
-        ("0x100", "00"),
-        ("F4", "0"),
-        ("F4", "0011"),
-        ("F4", "gg"),
-        ("F4", "00\u00a002"),
-        ("F4", "00 " * 255 + "00"),
+        (127, "00"),
+        (256, "00"),
+        ("0xF4", "00"),
+        (244.5, "00"),
+        (244, "0"),
+        (244, "0011"),
+        (244, "gg"),
+        (244, "00\u00a002"),
+        (244, "00 " * 255 + "00"),
     ],
 )
 async def test_reject_invalid_write(
@@ -298,7 +324,7 @@ async def test_reject_invalid_write(
     init_integration: MockConfigEntry,
     action_device: dr.DeviceEntry,
     mock_echonet_lite_client: AsyncMock,
-    epc: str,
+    epc: float | str,
     edt: str,
 ) -> None:
     """Malformed inputs cannot result in a device request."""
@@ -306,7 +332,7 @@ async def test_reject_invalid_write(
         init_integration,
         options={"raw_write_allowlist": [f"{action_device.id}:F4"]},
     )
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises((HomeAssistantError, probatio.Invalid)):
         await hass.services.async_call(
             DOMAIN,
             "set_property",

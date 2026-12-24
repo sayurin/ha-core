@@ -171,9 +171,6 @@
     "invalid_raw_edt": {
       "message": "Enter 1 to 255 bytes as pairs of hexadecimal digits separated by spaces."
     },
-    "invalid_raw_epc": {
-      "message": "Enter an EPC from 0x80 through 0xFF as two hexadecimal digits, optionally prefixed by 0x."
-    },
     "raw_device_unavailable": {
       "message": "The selected ECHONET Lite device is not currently available."
     },
@@ -246,7 +243,10 @@
           "description": "ECHONET Lite device to read.",
           "name": "Device"
         },
-        "epc": { "description": "Property code in hexadecimal.", "name": "EPC" }
+        "epc": {
+          "description": "Property code as a number from 128 to 255 (for example, 244 is 0xF4).",
+          "name": "EPC"
+        }
       },
       "name": "Read raw property"
     },
@@ -261,7 +261,10 @@
           "description": "Complete value as space-separated hexadecimal bytes.",
           "name": "EDT"
         },
-        "epc": { "description": "Property code in hexadecimal.", "name": "EPC" }
+        "epc": {
+          "description": "Property code as a number from 128 to 255 (for example, 244 is 0xF4).",
+          "name": "EPC"
+        }
       },
       "name": "Write raw property"
     }

@@ -74,7 +74,8 @@ Administrators can use `echonet_lite.get_property` to read one advertised
 readable EPC on demand. The response contains the EDT as hexadecimal bytes.
 `echonet_lite.set_property` sends the supplied complete EDT to one advertised
 writable EPC. Raw writes are disabled by default; first allow the device and
-EPC pair in integration options. These actions do not interpret property
+EPC pair in integration options. Specify the EPC as a number from 128 to 255;
+for example, 244 corresponds to 0xF4. These actions do not interpret property
 values. Verify the bytes and their effects for the specific device before
 writing; a SET acknowledgment does not guarantee the intended behavior.
 
