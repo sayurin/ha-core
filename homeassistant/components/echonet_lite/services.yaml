@@ -1,0 +1,29 @@
+get_property:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: echonet_lite
+    epc:
+      required: true
+      example: "0xF4"
+      selector:
+        text:
+set_property:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: echonet_lite
+    epc:
+      required: true
+      example: "0xF4"
+      selector:
+        text:
+    edt:
+      required: true
+      example: "00 02 01"
+      selector:
+        text:

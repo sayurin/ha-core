@@ -68,6 +68,20 @@ do not need to run the generator.
 
 [mra]: https://echonet.jp/spec_mra_rp1/
 
+## Raw property actions
+
+Administrators can use `echonet_lite.get_property` to read one advertised
+readable EPC on demand. The response contains the EDT as hexadecimal bytes.
+`echonet_lite.set_property` sends the supplied complete EDT to one advertised
+writable EPC. Raw writes are disabled by default; first allow the device and
+EPC pair in integration options. These actions do not interpret property
+values. Verify the bytes and their effects for the specific device before
+writing; a SET acknowledgment does not guarantee the intended behavior.
+
+Reads and writes are separate requests, so another controller can change a
+property between them. An unanswered SET may still have been applied. Neither
+action retries automatically, and GET does not fall back to cached values.
+
 ## Architecture overview
 
 ```
