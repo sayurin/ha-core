@@ -17,8 +17,7 @@ from pytest_homeassistant.common import MockConfigEntry, MockUser
 
 from homeassistant.components.echonet_lite.const import DOMAIN
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.exceptions import HomeAssistantError, Unauthorized
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 
 
@@ -121,34 +120,28 @@ async def test_get_property_failure(
         )
 
 
-async def test_set_requires_allowlist(
+async def test_set_without_allowlist(
     hass: HomeAssistant,
     action_device: dr.DeviceEntry,
     mock_echonet_lite_client: AsyncMock,
 ) -> None:
-    """No raw write is sent without an explicit device/EPC grant."""
-    with pytest.raises(HomeAssistantError):
-        await hass.services.async_call(
-            DOMAIN,
-            "set_property",
-            {"device_id": action_device.id, "epc": 244, "edt": [0, 2]},
-            blocking=True,
-        )
-    mock_echonet_lite_client.set_properties.assert_not_awaited()
+    """Write without configuring an allowlist."""
+    await hass.services.async_call(
+        DOMAIN,
+        "set_property",
+        {"device_id": action_device.id, "epc": 244, "edt": [0, 2]},
+        blocking=True,
+    )
+    mock_echonet_lite_client.set_properties.assert_awaited_once()
 
 
 async def test_set_rejects_non_writable_epc(
     hass: HomeAssistant,
-    init_integration: MockConfigEntry,
     action_device: dr.DeviceEntry,
     temporal_node: NodeState,
     mock_echonet_lite_client: AsyncMock,
 ) -> None:
-    """A previously allowed EPC must still be advertised as writable."""
-    hass.config_entries.async_update_entry(
-        init_integration,
-        options={"raw_write_allowlist": [f"{action_device.id}:F4"]},
-    )
+    """Only EPCs advertised as writable can be written."""
     temporal_node.set_epcs = frozenset()
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(
@@ -178,13 +171,13 @@ async def test_get_rejects_non_readable_epc(
 
 
 @pytest.mark.parametrize(
-    ("action", "extra_data", "return_response"),
+    ("action", "extra_data", "return_response", "expected"),
     [
-        ("get_property", {}, True),
-        ("set_property", {"edt": [0]}, False),
+        ("get_property", {}, True, {"edt": [0]}),
+        ("set_property", {"edt": [0]}, False, None),
     ],
 )
-async def test_actions_require_admin(
+async def test_actions_allow_non_admin(
     hass: HomeAssistant,
     action_device: dr.DeviceEntry,
     hass_read_only_user: MockUser,
@@ -192,35 +185,32 @@ async def test_actions_require_admin(
     action: str,
     extra_data: dict[str, list[int]],
     return_response: bool,
+    expected: dict[str, list[int]] | None,
 ) -> None:
-    """Non-admin users cannot invoke raw property actions."""
-    with pytest.raises(Unauthorized):
-        await hass.services.async_call(
-            DOMAIN,
-            action,
-            {"device_id": action_device.id, "epc": 244, **extra_data},
-            blocking=True,
-            return_response=return_response,
-            context=Context(user_id=hass_read_only_user.id),
-        )
-    mock_echonet_lite_client.request_get.assert_not_awaited()
-    mock_echonet_lite_client.set_properties.assert_not_awaited()
+    """Non-admin users can invoke raw property actions."""
+    mock_echonet_lite_client.request_get.return_value = GetResponse(
+        esv=ESV.GET_RES, properties=(Property(epc=0xF4, edt=b"\x00"),), latency=0.1
+    )
+    result = await hass.services.async_call(
+        DOMAIN,
+        action,
+        {"device_id": action_device.id, "epc": 244, **extra_data},
+        blocking=True,
+        return_response=return_response,
+        context=Context(user_id=hass_read_only_user.id),
+    )
+    assert result == expected
 
 
 @pytest.mark.parametrize("edt", [[0], [0, 2, 255], [255] * 255])
 async def test_set_property_preserves_bytes(
     hass: HomeAssistant,
-    init_integration: MockConfigEntry,
     action_device: dr.DeviceEntry,
     temporal_node: NodeState,
     mock_echonet_lite_client: AsyncMock,
     edt: list[int],
 ) -> None:
-    """Send exactly the approved EDT once."""
-    hass.config_entries.async_update_entry(
-        init_integration,
-        options={"raw_write_allowlist": [f"{action_device.id}:F4"]},
-    )
+    """Send exactly the supplied EDT once."""
     await hass.services.async_call(
         DOMAIN,
         "set_property",
@@ -248,16 +238,11 @@ async def test_set_property_preserves_bytes(
 )
 async def test_set_property_failure(
     hass: HomeAssistant,
-    init_integration: MockConfigEntry,
     action_device: dr.DeviceEntry,
     mock_echonet_lite_client: AsyncMock,
     result: SetRequestResult,
 ) -> None:
     """Report each SET failure without retrying."""
-    hass.config_entries.async_update_entry(
-        init_integration,
-        options={"raw_write_allowlist": [f"{action_device.id}:F4"]},
-    )
     mock_echonet_lite_client.set_properties.side_effect = None
     mock_echonet_lite_client.set_properties.return_value = result
     with pytest.raises(HomeAssistantError):
@@ -265,43 +250,6 @@ async def test_set_property_failure(
             DOMAIN,
             "set_property",
             {"device_id": action_device.id, "epc": 244, "edt": [0, 2]},
-            blocking=True,
-        )
-    assert mock_echonet_lite_client.set_properties.await_count == 1
-
-
-async def test_options_grant_and_revoke(
-    hass: HomeAssistant,
-    init_integration: MockConfigEntry,
-    action_device: dr.DeviceEntry,
-    mock_echonet_lite_client: AsyncMock,
-) -> None:
-    """Grant and revoke one device/EPC without reloading the entry."""
-    permission = f"{action_device.id}:F4"
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    assert result["type"] is FlowResultType.FORM
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], user_input={"raw_write_allowlist": [permission]}
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    await hass.services.async_call(
-        DOMAIN,
-        "set_property",
-        {"device_id": action_device.id, "epc": 244, "edt": [0]},
-        blocking=True,
-    )
-    assert mock_echonet_lite_client.set_properties.await_count == 1
-
-    result = await hass.config_entries.options.async_init(init_integration.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], user_input={"raw_write_allowlist": []}
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    with pytest.raises(HomeAssistantError):
-        await hass.services.async_call(
-            DOMAIN,
-            "set_property",
-            {"device_id": action_device.id, "epc": 244, "edt": [0]},
             blocking=True,
         )
     assert mock_echonet_lite_client.set_properties.await_count == 1
@@ -327,17 +275,12 @@ async def test_options_grant_and_revoke(
 )
 async def test_reject_invalid_write(
     hass: HomeAssistant,
-    init_integration: MockConfigEntry,
     action_device: dr.DeviceEntry,
     mock_echonet_lite_client: AsyncMock,
     epc: float | str,
     edt: object,
 ) -> None:
     """Malformed inputs cannot result in a device request."""
-    hass.config_entries.async_update_entry(
-        init_integration,
-        options={"raw_write_allowlist": [f"{action_device.id}:F4"]},
-    )
     with pytest.raises((HomeAssistantError, probatio.Invalid)):
         await hass.services.async_call(
             DOMAIN,
